@@ -1,62 +1,14 @@
-// PMS (Mews replacement) — Phase 0 shell.
-// Lazy-loaded from App.jsx for any #/pms route. Talks only to /api/pms/*.
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+// PMS (Mews replacement). Lazy-loaded from App.jsx for any #/pms route.
+// Talks only to /api/pms/*.
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { pmsApi } from './api.js';
+import {
+  C, STATUS, Page, Tile, ErrorBox, Button, Centered, StatusPill, inputStyle,
+  useReservations, localIso, fmtDay, nights, paidCents, ownerName, dogNames, eur, addDays,
+} from './ui.jsx';
 
-const C = {
-  cream: '#EAE8DD',
-  ink: '#21392C',
-  amarillo: '#F5F53D',
-  celeste: '#78D9D8',
-  lila: '#AD95E6',
-  brick: '#A23A2A',
-  ink15: '#21392C26',
-  ink08: '#21392C14',
-};
-
-const STATUS = {
-  pending:     { label: 'Pendiente de pago', bg: '#F5F53D', fg: C.ink },
-  confirmed:   { label: 'Confirmada',        bg: C.celeste, fg: C.ink },
-  checked_in:  { label: 'En casa',           bg: C.ink,     fg: C.cream },
-  checked_out: { label: 'Salida',            bg: C.ink08,   fg: C.ink },
-  cancelled:   { label: 'Cancelada',         bg: '#A23A2A22', fg: C.brick },
-};
-
-const eur = (cents) =>
-  (Number(cents || 0) / 100).toLocaleString('es-ES', { style: 'currency', currency: 'EUR' });
-
-function localIso(d = new Date()) {
-  const p = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-}
-
-function fmtDay(iso) {
-  if (!iso) return '—';
-  const [y, m, d] = iso.split('-').map(Number);
-  return new Date(y, m - 1, d).toLocaleDateString('es-ES', { weekday: 'short', day: '2-digit', month: 'short' });
-}
-
-function nights(r) {
-  const a = new Date(`${r.check_in}T00:00:00`);
-  const b = new Date(`${r.check_out}T00:00:00`);
-  return Math.round((b - a) / 864e5);
-}
-
-function paidCents(r) {
-  return (r.payments || []).reduce((sum, p) => {
-    if (p.status && p.status !== 'paid') return sum;
-    return sum + (p.type === 'refund' ? -1 : 1) * (p.amount_cents || 0);
-  }, 0);
-}
-
-function ownerName(r) {
-  const o = r.owner || {};
-  return `${o.first_name || ''} ${o.last_name || ''}`.trim() || o.email || 'Sin nombre';
-}
-
-function dogNames(r) {
-  return (r.dogs || []).map((d) => d.dog?.name).filter(Boolean).join(', ') || '—';
-}
+const TimelinePage = lazy(() => import('./Timeline.jsx'));
+const ReservationDrawer = lazy(() => import('./ReservationDrawer.jsx'));
 
 /* ----------------------------- shell ----------------------------- */
 
@@ -92,55 +44,75 @@ export default function PmsApp({ route }) {
   return <PmsRouter route={route} onLogout={logout} onUnauthorized={onUnauthorized} />;
 }
 
-function PmsRouter({ route, onLogout, onUnauthorized }) {
-  const section = route.replace(/^#\/pms\/?/, '').split('/')[0] || 'inicio';
-  const props = { onLogout, onUnauthorized };
-  switch (section) {
-    case 'reservas':
-      return <ReservationsPage {...props} />;
-    case 'timeline':
-      return <Placeholder {...props} title="Timeline" phase="Fase 1" note="Cuadrícula de habitaciones por día con las reservas como bloques; crear, mover y modificar reservas desde aquí." />;
-    case 'clientes':
-      return <Placeholder {...props} title="Clientes" phase="Fase 2" note="Ficha de cliente con pestañas: resumen, perfil, pagos, facturación e historial de acciones." />;
-    case 'facturacion':
-      return <Placeholder {...props} title="Facturación" phase="Fase 3" note="Cuentas por estancia, cobros, enlaces de pago de Stripe, devoluciones, proformas y facturas." />;
-    case 'emails':
-      return <Placeholder {...props} title="Emails" phase="Fase 4" note="Confirmación, recibo, check-in online, check-out y valoración; con registro de envíos." />;
-    case 'ajustes':
-      return <Placeholder {...props} title="Ajustes" phase="Fase 5" note="Tarifas, temporadas, extras, habitaciones y cuentas del equipo." />;
-    default:
-      return <HomePage {...props} />;
-  }
-}
-
-/* ----------------------------- data hook ----------------------------- */
-
-function useReservations(onUnauthorized) {
-  const [state, setState] = useState({ loading: true, error: null, rows: [], range: null });
-  // The Ops shell re-renders every clock tick; keep `load` stable so the fetch
-  // effect runs once per mount, not once per parent render.
+// Rate plans, extras, kennels and config: loaded once per PMS session.
+function useMeta(onUnauthorized) {
+  const [meta, setMeta] = useState(null);
+  const [error, setError] = useState(null);
   const unauthRef = useRef(onUnauthorized);
   unauthRef.current = onUnauthorized;
-
-  const load = useCallback(async () => {
-    setState((s) => ({ ...s, loading: true, error: null }));
-    try {
-      const data = await pmsApi.reservations();
-      setState({ loading: false, error: null, rows: data.reservations || [], range: { from: data.from, to: data.to } });
-    } catch (e) {
-      if (e.status === 401) return unauthRef.current?.();
-      setState((s) => ({ ...s, loading: false, error: e.message }));
-    }
+  useEffect(() => {
+    pmsApi.meta().then(setMeta).catch((e) => {
+      if (e.status === 401) unauthRef.current?.();
+      else setError(e.message);
+    });
   }, []);
+  return { meta, error };
+}
 
-  useEffect(() => { load(); }, [load]);
-  return { ...state, reload: load };
+function PmsRouter({ route, onLogout, onUnauthorized }) {
+  const section = route.replace(/^#\/pms\/?/, '').split('/')[0] || 'inicio';
+  const { meta, error: metaError } = useMeta(onUnauthorized);
+  const [drawer, setDrawer] = useState(null); // { mode:'view', id } | { mode:'create', prefill }
+  const [version, setVersion] = useState(0);
+
+  const onOpen = useCallback((id) => setDrawer({ mode: 'view', id }), []);
+  const onNew = useCallback((prefill) => setDrawer({ mode: 'create', prefill }), []);
+  const onClose = useCallback(() => setDrawer(null), []);
+  const onChanged = useCallback(() => setVersion((v) => v + 1), []);
+
+  const props = { onLogout, onUnauthorized, onOpen, onNew, onChanged, version, meta };
+
+  let page;
+  switch (section) {
+    case 'reservas':
+      page = <ReservationsPage {...props} />;
+      break;
+    case 'timeline':
+      page = <TimelinePage {...props} />;
+      break;
+    case 'clientes':
+      page = <Placeholder {...props} title="Clientes" phase="Fase 2" note="Ficha de cliente con pestañas: resumen, perfil, pagos, facturación e historial de acciones." />;
+      break;
+    case 'facturacion':
+      page = <Placeholder {...props} title="Facturación" phase="Fase 3" note="Cuentas por estancia, cobros, enlaces de pago de Stripe, devoluciones, proformas y facturas." />;
+      break;
+    case 'emails':
+      page = <Placeholder {...props} title="Emails" phase="Fase 4" note="Confirmación, recibo, check-in online, check-out y valoración; con registro de envíos." />;
+      break;
+    case 'ajustes':
+      page = <Placeholder {...props} title="Ajustes" phase="Fase 5" note="Tarifas, temporadas, extras, habitaciones y cuentas del equipo." />;
+      break;
+    default:
+      page = <HomePage {...props} />;
+  }
+
+  return (
+    <>
+      {metaError && <div style={{ padding: '16px 32px 0' }}><ErrorBox msg={metaError} /></div>}
+      <Suspense fallback={<Centered>Cargando…</Centered>}>{page}</Suspense>
+      {drawer && meta && (
+        <Suspense fallback={null}>
+          <ReservationDrawer state={drawer} meta={meta} onClose={onClose} onChanged={onChanged} onUnauthorized={onUnauthorized} />
+        </Suspense>
+      )}
+    </>
+  );
 }
 
 /* ----------------------------- pages ----------------------------- */
 
-function HomePage({ onLogout, onUnauthorized }) {
-  const { loading, error, rows, reload } = useReservations(onUnauthorized);
+function HomePage({ onLogout, onUnauthorized, onOpen, onNew, version }) {
+  const { loading, error, rows, reload } = useReservations(onUnauthorized, null, version);
   const today = localIso();
   const live = rows.filter((r) => r.status !== 'cancelled');
   const arrivals = live.filter((r) => r.check_in === today);
@@ -150,7 +122,14 @@ function HomePage({ onLogout, onUnauthorized }) {
   const dogsInHouse = inHouse.reduce((n, r) => n + (r.dogs?.length || 0), 0);
 
   return (
-    <Page title="Inicio" subtitle="PMS · resumen del día" onLogout={onLogout} onRefresh={reload} loading={loading}>
+    <Page
+      title="Inicio"
+      subtitle="PMS · resumen del día"
+      onLogout={onLogout}
+      onRefresh={reload}
+      loading={loading}
+      actions={<Button onClick={() => onNew({ check_in: today, check_out: addDays(today, 1) })}>Nueva reserva</Button>}
+    >
       {error && <ErrorBox msg={error} />}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 16 }}>
         <Tile label="Llegadas hoy" value={arrivals.length} sub={`${arrivals.reduce((n, r) => n + (r.dogs?.length || 0), 0)} perros`} />
@@ -160,13 +139,17 @@ function HomePage({ onLogout, onUnauthorized }) {
       </div>
 
       <h3 className="display" style={{ fontSize: 26, margin: '32px 0 12px' }}>Llegadas de hoy</h3>
-      <ReservationTable rows={arrivals} empty="No hay llegadas hoy." />
+      <ReservationTable rows={arrivals} empty="No hay llegadas hoy." onOpen={onOpen} />
+
+      <h3 className="display" style={{ fontSize: 26, margin: '32px 0 12px' }}>Salidas de hoy</h3>
+      <ReservationTable rows={departures} empty="No hay salidas hoy." onOpen={onOpen} />
     </Page>
   );
 }
 
-function ReservationsPage({ onLogout, onUnauthorized }) {
-  const { loading, error, rows, range, reload } = useReservations(onUnauthorized);
+function ReservationsPage({ onLogout, onUnauthorized, onOpen, onNew, version }) {
+  const [range, setRange] = useState(() => ({ from: addDays(localIso(), -30), to: addDays(localIso(), 90) }));
+  const { loading, error, rows, reload } = useReservations(onUnauthorized, range, version);
   const [status, setStatus] = useState('active');
   const [q, setQ] = useState('');
 
@@ -176,21 +159,26 @@ function ReservationsPage({ onLogout, onUnauthorized }) {
       if (status === 'active' && r.status === 'cancelled') return false;
       if (status !== 'active' && status !== 'all' && r.status !== status) return false;
       if (!needle) return true;
-      const hay = `${ownerName(r)} ${r.owner?.email || ''} ${dogNames(r)} ${r.id}`.toLowerCase();
+      const hay = `${ownerName(r)} ${r.owner?.email || ''} ${r.owner?.phone || ''} ${dogNames(r)} ${r.id}`.toLowerCase();
       return hay.includes(needle);
     });
   }, [rows, status, q]);
 
-  const subtitle = range ? `${filtered.length} reservas · ${fmtDay(range.from)} → ${fmtDay(range.to)}` : '';
-
   return (
-    <Page title="Reservas" subtitle={subtitle} onLogout={onLogout} onRefresh={reload} loading={loading}>
+    <Page
+      title="Reservas"
+      subtitle={`${filtered.length} reservas con estancia entre ${fmtDay(range.from)} y ${fmtDay(range.to)}`}
+      onLogout={onLogout}
+      onRefresh={reload}
+      loading={loading}
+      actions={<Button onClick={() => onNew({ check_in: localIso(), check_out: addDays(localIso(), 1) })}>Nueva reserva</Button>}
+    >
       {error && <ErrorBox msg={error} />}
       <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginBottom: 16 }}>
         <input
           value={q}
           onChange={(e) => setQ(e.target.value)}
-          placeholder="Buscar cliente, email o perro"
+          placeholder="Buscar cliente, email, teléfono o perro"
           style={inputStyle({ flex: '1 1 260px' })}
         />
         <select value={status} onChange={(e) => setStatus(e.target.value)} style={inputStyle({ flex: '0 0 220px' })}>
@@ -198,15 +186,17 @@ function ReservationsPage({ onLogout, onUnauthorized }) {
           <option value="all">Todas</option>
           {Object.entries(STATUS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
         </select>
+        <input type="date" aria-label="Desde" value={range.from} onChange={(e) => e.target.value && setRange((r) => ({ ...r, from: e.target.value }))} style={inputStyle({ flex: '0 0 160px' })} />
+        <input type="date" aria-label="Hasta" value={range.to} onChange={(e) => e.target.value && setRange((r) => ({ ...r, to: e.target.value }))} style={inputStyle({ flex: '0 0 160px' })} />
       </div>
-      <ReservationTable rows={filtered} empty={loading ? 'Cargando…' : 'No hay reservas en este rango.'} />
+      <ReservationTable rows={filtered} empty={loading ? 'Cargando…' : 'No hay reservas en este rango.'} onOpen={onOpen} />
     </Page>
   );
 }
 
 /* ----------------------------- pieces ----------------------------- */
 
-function ReservationTable({ rows, empty }) {
+function ReservationTable({ rows, empty, onOpen }) {
   if (!rows.length) {
     return <div style={{ padding: 24, border: `1.5px dashed ${C.ink15}`, borderRadius: 12, opacity: 0.7 }}>{empty}</div>;
   }
@@ -232,7 +222,13 @@ function ReservationTable({ rows, empty }) {
             const paid = paidCents(r);
             const owes = r.status !== 'cancelled' && paid < r.total_cents;
             return (
-              <tr key={r.id}>
+              <tr
+                key={r.id}
+                tabIndex={0}
+                onClick={() => onOpen?.(r.id)}
+                onKeyDown={(e) => { if (e.key === 'Enter') onOpen?.(r.id); }}
+                style={{ cursor: onOpen ? 'pointer' : 'default' }}
+              >
                 <td style={td}>
                   <div style={{ fontWeight: 700 }}>{ownerName(r)}</div>
                   <div style={{ fontSize: 12, opacity: 0.7 }}>{r.owner?.email}</div>
@@ -255,34 +251,6 @@ function ReservationTable({ rows, empty }) {
   );
 }
 
-function StatusPill({ status }) {
-  const s = STATUS[status] || { label: status, bg: C.ink08, fg: C.ink };
-  return (
-    <span style={{ display: 'inline-block', padding: '3px 10px', borderRadius: 999, fontSize: 12, fontWeight: 700, background: s.bg, color: s.fg, whiteSpace: 'nowrap' }}>
-      {s.label}
-    </span>
-  );
-}
-
-function Page({ title, subtitle, children, onLogout, onRefresh, loading }) {
-  return (
-    <div style={{ padding: '32px 32px 48px', maxWidth: 1400 }}>
-      <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', gap: 16, flexWrap: 'wrap', marginBottom: 24 }}>
-        <div>
-          <span className="eyebrow" style={{ fontSize: 11, letterSpacing: '0.2em', fontWeight: 700, opacity: 0.7 }}>PMS</span>
-          <h1 className="display" style={{ fontSize: 44, lineHeight: 1 }}>{title}</h1>
-          {subtitle && <div style={{ marginTop: 6, opacity: 0.75 }}>{subtitle}</div>}
-        </div>
-        <div style={{ display: 'flex', gap: 8 }}>
-          {onRefresh && <Button onClick={onRefresh} disabled={loading}>{loading ? 'Cargando…' : 'Actualizar'}</Button>}
-          <Button onClick={onLogout} variant="ghost">Salir del PMS</Button>
-        </div>
-      </header>
-      {children}
-    </div>
-  );
-}
-
 function Placeholder({ title, phase, note, onLogout }) {
   return (
     <Page title={title} subtitle={`Llega en ${phase}`} onLogout={onLogout}>
@@ -291,54 +259,6 @@ function Placeholder({ title, phase, note, onLogout }) {
       </div>
     </Page>
   );
-}
-
-function Tile({ label, value, sub, accent }) {
-  return (
-    <div style={{ padding: 20, border: `1.5px solid ${C.ink}`, borderRadius: 16, background: accent ? C.amarillo : 'transparent' }}>
-      <div style={{ fontSize: 11, letterSpacing: '0.15em', textTransform: 'uppercase', fontWeight: 700, opacity: 0.75 }}>{label}</div>
-      <div className="display" style={{ fontSize: 48, lineHeight: 1.1 }}>{value}</div>
-      {sub && <div style={{ fontSize: 13, opacity: 0.7 }}>{sub}</div>}
-    </div>
-  );
-}
-
-function ErrorBox({ msg }) {
-  return (
-    <div style={{ padding: 14, marginBottom: 16, borderRadius: 10, background: '#A23A2A1A', color: C.brick, fontWeight: 600 }}>
-      Error al cargar los datos ({msg}).
-    </div>
-  );
-}
-
-function Button({ children, onClick, disabled, variant = 'solid', type = 'button' }) {
-  const solid = variant === 'solid';
-  return (
-    <button
-      type={type}
-      onClick={onClick}
-      disabled={disabled}
-      style={{
-        padding: '10px 16px', borderRadius: 999, fontFamily: 'inherit', fontSize: 13, fontWeight: 700,
-        letterSpacing: '0.05em', cursor: disabled ? 'default' : 'pointer', opacity: disabled ? 0.6 : 1,
-        background: solid ? C.ink : 'transparent', color: solid ? C.cream : C.ink,
-        border: `1.5px solid ${C.ink}`,
-      }}
-    >
-      {children}
-    </button>
-  );
-}
-
-function inputStyle(extra = {}) {
-  return {
-    padding: '10px 14px', borderRadius: 10, border: `1.5px solid ${C.ink}`, background: 'transparent',
-    fontFamily: 'inherit', fontSize: 14, color: C.ink, ...extra,
-  };
-}
-
-function Centered({ children }) {
-  return <div style={{ minHeight: '70vh', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: 24 }}>{children}</div>;
 }
 
 function PmsLogin({ onSuccess }) {

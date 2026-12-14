@@ -26,4 +26,10 @@ export const pmsApi = {
     const qs = new URLSearchParams(params).toString();
     return call(`reservations${qs ? `?${qs}` : ''}`);
   },
+  reservation: (id) => call(`reservation?id=${encodeURIComponent(id)}`),
+  act: (action, body) => call('reservation', { method: 'POST', body: { action, ...body } }),
+  meta: () => call('lookup?kind=meta'),
+  owners: (q) => call(`lookup?kind=owners&q=${encodeURIComponent(q || '')}`),
+  createOwner: (owner) => call('lookup', { method: 'POST', body: { kind: 'owner', ...owner } }),
+  createDog: (dog) => call('lookup', { method: 'POST', body: { kind: 'dog', ...dog } }),
 };

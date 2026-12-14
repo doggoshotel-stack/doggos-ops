@@ -23,11 +23,12 @@ export default async function handler(req, res) {
       .from('reservations')
       .select(`
         id, status, check_in, check_out, rooms_consumed,
-        subtotal_cents, services_cents, total_cents, currency,
-        special_requests, created_at,
+        subtotal_cents, services_cents, discount_cents, total_cents, currency,
+        special_requests, internal_notes, source, created_at,
         owner:owners ( id, first_name, last_name, email, phone ),
         rate_plan:rate_plans ( name ),
-        dogs:reservation_dogs ( nights, price_cents, dog:dogs ( id, name, breed ) ),
+        rooms:reservation_rooms ( id, room_index, kennel_id ),
+        dogs:reservation_dogs ( nights, price_cents, reservation_room_id, dog:dogs ( id, name, breed ) ),
         services:reservation_services ( qty, price_cents, service:services ( name ) ),
         payments ( amount_cents, type, status, created_at )
       `)
@@ -40,7 +41,18 @@ export default async function handler(req, res) {
       console.error('[pms/reservations]', error);
       return sendJson(res, 502, { error: 'db_error' });
     }
-    return sendJson(res, 200, { from, to, reservations: data });
+
+    // Kennels taken out of service (maintenance, holds) in the same window.
+    const { data: blocks, error: bErr } = await db()
+      .from('blocks')
+      .select('id, start_date, end_date, rooms, reason')
+      .lt('start_date', to)
+      .gt('end_date', from);
+    if (bErr) {
+      console.error('[pms/reservations] blocks', bErr);
+      return sendJson(res, 502, { error: 'db_error' });
+    }
+    return sendJson(res, 200, { from, to, reservations: data, blocks });
   } catch (err) {
     console.error('[pms/reservations]', err);
     return sendJson(res, 500, { error: 'server_misconfigured' });
