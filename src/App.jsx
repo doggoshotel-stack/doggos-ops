@@ -1,5 +1,9 @@
-import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback, lazy, Suspense } from 'react';
 import { storage } from './storage.js';
+import { PMS_NAV, PMS_HOME, isPmsRoute, isPmsNavActive } from './pms/nav.jsx';
+
+// The PMS is its own bundle, loaded only when someone switches to it.
+const PmsApp = lazy(() => import('./pms/PmsApp.jsx'));
 import MonthlyView from './MonthlyView.jsx';
 import TeamSchedule from './schedule/TeamSchedule.jsx';
 import ManagementRouter, { ManagementLogin, checkMgmtAuth, clearMgmtAuth, MGMT_NAV } from './management/index.jsx';
@@ -1170,8 +1174,62 @@ const NAV_ITEMS = [
   { hash: '#/horario',         label: 'Horario equipo', icon: NAV_ICON.schedule },
 ];
 
+// Ops | PMS switch, top of the sidebar. Ops returns to the dashboard; PMS opens
+// the reservations system (its own login, served by /api/pms/*).
+const LAST_OPS_ROUTE_KEY = 'doggos_last_ops_route';
+
+function rememberOpsRoute(route) {
+  try { if (!isPmsRoute(route)) sessionStorage.setItem(LAST_OPS_ROUTE_KEY, route); } catch {}
+}
+
+function lastOpsRoute() {
+  try { return sessionStorage.getItem(LAST_OPS_ROUTE_KEY) || '#/dashboard'; } catch { return '#/dashboard'; }
+}
+
+function ModeToggle({ route, collapsed, onSwitch }) {
+  const pms = isPmsRoute(route);
+  const go = (toPms) => {
+    if (toPms === pms) return;
+    navigate(toPms ? PMS_HOME : lastOpsRoute());
+    onSwitch?.();
+  };
+  if (collapsed) {
+    return (
+      <button
+        onClick={() => go(!pms)}
+        title={pms ? 'Cambiar a Ops' : 'Cambiar a PMS'}
+        aria-label={pms ? 'Cambiar a Ops' : 'Cambiar a PMS'}
+        style={{
+          margin: '10px auto 0', width: 44, padding: '6px 0', borderRadius: 8,
+          background: C.amarillo, color: C.ink, border: 'none', cursor: 'pointer',
+          fontFamily: 'inherit', fontSize: 10, fontWeight: 700, letterSpacing: '0.12em',
+        }}
+      >
+        {pms ? 'PMS' : 'OPS'}
+      </button>
+    );
+  }
+  const seg = (active) => ({
+    flex: 1, padding: '7px 0', borderRadius: 999, border: 'none', cursor: active ? 'default' : 'pointer',
+    background: active ? C.amarillo : 'transparent', color: active ? C.ink : C.cream,
+    fontFamily: 'inherit', fontSize: 12, fontWeight: 700, letterSpacing: '0.12em',
+  });
+  return (
+    <div role="tablist" aria-label="Modo" style={{
+      display: 'flex', gap: 4, margin: '12px 12px 0', padding: 3, borderRadius: 999,
+      border: '1px solid rgba(234, 232, 221, 0.3)',
+    }}>
+      <button role="tab" aria-selected={!pms} onClick={() => go(false)} style={seg(!pms)}>OPS</button>
+      <button role="tab" aria-selected={pms} onClick={() => go(true)} style={seg(pms)}>PMS</button>
+    </div>
+  );
+}
+
 function Sidebar({ route, collapsed, onToggle, isManagement, onLogout }) {
   const W = collapsed ? 64 : 220;
+  const pms = isPmsRoute(route);
+  const items = pms ? PMS_NAV : NAV_ITEMS;
+  const isActive = pms ? isPmsNavActive : isNavActive;
   return (
     <aside style={{
       position: 'fixed', left: 0, top: 0, bottom: 0,
@@ -1212,9 +1270,10 @@ function Sidebar({ route, collapsed, onToggle, isManagement, onLogout }) {
           {collapsed ? NAV_ICON.chevronRight : NAV_ICON.chevronLeft}
         </button>
       </div>
+      {!isManagement && <ModeToggle route={route} collapsed={collapsed} />}
       <nav style={{ display: 'flex', flexDirection: 'column', padding: '12px 8px', gap: 4, flex: 1, overflow: 'auto' }}>
-        {NAV_ITEMS.map((item) => {
-          const active = isNavActive(route, item.hash);
+        {items.map((item) => {
+          const active = isActive(route, item.hash);
           return (
             <button
               key={item.hash}
@@ -1238,7 +1297,7 @@ function Sidebar({ route, collapsed, onToggle, isManagement, onLogout }) {
           );
         })}
 
-        {!isManagement && (
+        {!isManagement && !pms && (
           <>
             <div style={{ flex: 1 }} />
             <button
@@ -1364,6 +1423,9 @@ function MobileTopBar({ onMenu, isManagement }) {
 
 function MobileDrawer({ open, onClose, route, isManagement, onLogout }) {
   const go = (hash) => { navigate(hash); onClose(); };
+  const pms = isPmsRoute(route);
+  const items = pms ? PMS_NAV : NAV_ITEMS;
+  const isActive = pms ? isPmsNavActive : isNavActive;
   const itemStyle = (active) => ({
     display: 'flex', alignItems: 'center', gap: 14, padding: '14px 14px',
     background: active ? C.amarillo : 'transparent', color: active ? C.ink : C.cream,
@@ -1389,15 +1451,16 @@ function MobileDrawer({ open, onClose, route, isManagement, onLogout }) {
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg>
           </button>
         </div>
+        {!isManagement && <ModeToggle route={route} collapsed={false} onSwitch={onClose} />}
         <nav style={{ display: 'flex', flexDirection: 'column', padding: '12px 10px', gap: 4, flex: 1 }}>
-          {NAV_ITEMS.map((item) => (
-            <button key={item.hash} onClick={() => go(item.hash)} style={itemStyle(isNavActive(route, item.hash))}>
+          {items.map((item) => (
+            <button key={item.hash} onClick={() => go(item.hash)} style={itemStyle(isActive(route, item.hash))}>
               <span style={{ display: 'flex', flex: 'none' }}>{item.icon}</span>
               <span>{item.label}</span>
             </button>
           ))}
 
-          {!isManagement && (
+          {!isManagement && !pms && (
             <button onClick={() => go('#/management')} style={{
               ...itemStyle(false), opacity: 0.7,
               border: '1px dashed rgba(234, 232, 221, 0.25)', marginTop: 8, fontSize: 14,
@@ -3302,7 +3365,7 @@ export default function App() {
   const [collapsed, setCollapsed] = useState(getInitialSidebarCollapsed);
   const isMobile = useIsMobile();
   const [drawerOpen, setDrawerOpen] = useState(false);
-  useEffect(() => { setDrawerOpen(false); }, [route]);
+  useEffect(() => { setDrawerOpen(false); rememberOpsRoute(route); }, [route]);
   const [config, setConfig] = useState(DEFAULT_CONFIG);
   const [meta, setMeta] = useState({ capacity: 42, lastUpdated: null });
   const [now, setNow] = useState(new Date());
@@ -3670,7 +3733,13 @@ export default function App() {
   }
 
   let routeBody;
-  if (isMgmtRoute) {
+  if (isPmsRoute(route)) {
+    routeBody = (
+      <Suspense fallback={<div style={{ padding: 32 }}>Cargando PMS…</div>}>
+        <PmsApp route={route} />
+      </Suspense>
+    );
+  } else if (isMgmtRoute) {
     routeBody = (
       <ManagementRouter
         route={route}
