@@ -3680,6 +3680,7 @@ export default function App() {
         now={now}
         seoData={seoData}
         seoError={fetchErrors.seo}
+        hubspot={hubspot}
         hubspotUrl={config.hubspotUrl}
         hubspotKey={config.hubspotKey}
       />
