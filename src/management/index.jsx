@@ -26,7 +26,7 @@ const MGMT_ROUTES = [
 
 export const MGMT_NAV = MGMT_ROUTES;
 
-export default function ManagementRouter({ route, reservations, reservations2025, capacity, now, seoData, seoError, hubspotUrl, hubspotKey }) {
+export default function ManagementRouter({ route, reservations, reservations2025, capacity, now, seoData, seoError, hubspot, hubspotUrl, hubspotKey }) {
   const sub = MGMT_ROUTES.find(r => r.hash === route)?.comp || 'pnl';
 
   if (sub === 'pnl') {
@@ -55,7 +55,7 @@ export default function ManagementRouter({ route, reservations, reservations2025
   }
 
   if (sub === 'customers') {
-    return <Customers reservations={reservations} now={now} />;
+    return <Customers reservations={reservations} hubspot={hubspot} now={now} />;
   }
 
   if (sub === 'seo') {

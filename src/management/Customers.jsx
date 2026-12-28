@@ -1,4 +1,7 @@
-import { useMemo } from 'react';
+import { lazy, Suspense, useMemo } from 'react';
+
+// Lazy: Leaflet is only needed here, not on the kiosk screens.
+const CustomerMap = lazy(() => import('./CustomerMap.jsx'));
 
 const C = {
   cream:    '#EAE8DD',
@@ -140,7 +143,7 @@ function fmtDate(d) {
   return d.toLocaleDateString('es-ES', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
-export default function Customers({ reservations = [], now = new Date() }) {
+export default function Customers({ reservations = [], hubspot = [], now = new Date() }) {
   const data = useMemo(() => computeCustomerStats(reservations), [reservations]);
   const empty = data.total === 0;
 
@@ -160,6 +163,10 @@ export default function Customers({ reservations = [], now = new Date() }) {
             : 'SIN DATOS'} · ACTUALIZADO {fmtDate(now).toUpperCase()} · FUENTE: MEWS
         </div>
       </header>
+
+      <Suspense fallback={null}>
+        <CustomerMap fichas={hubspot} />
+      </Suspense>
 
       {empty ? (
         <div className="tile" style={{ padding: 28, color: C.ink, opacity: 0.7, fontSize: 14, textAlign: 'center' }}>
